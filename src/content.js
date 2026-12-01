@@ -34,7 +34,6 @@ const previewManager = {
   previews: new Map(),
   activeId: null,
   nextId: 1,
-  nextZIndex: 2147483000,
   layer: null,
 }
 
@@ -73,6 +72,8 @@ let _shadowHost = null
 let _shadowRoot = null
 let _previewLayer = null
 let _previewBackdrop = null
+let _previewScrollGuardsBound = false
+let _previewFocusTrapBound = false
 let _tooltipLayer = null
 let _settings = null
 let _currentTheme = 'dark'
@@ -379,6 +380,7 @@ function ensurePreviewLayer() {
   _previewLayer.setAttribute('data-dp-theme', _currentTheme)
   _shadowRoot.appendChild(_previewLayer)
   previewManager.layer = _previewLayer
+  _bindPreviewScrollGuards()
   return _previewLayer
 }
 
@@ -406,6 +408,92 @@ function ensurePreviewBackdrop() {
 
   ensurePreviewLayer().prepend(_previewBackdrop)
   return _previewBackdrop
+}
+
+/**
+ * #gs-preview-layer is `pointer-events: none`, so wheel and middle-button events
+ * only reach it while the pointer is over our own chrome (backdrop, header,
+ * toolbar). None of those should ever scroll the page behind the preview, in
+ * either window mode, so the defaults are swallowed on the layer itself.
+ * A preview iframe is a separate document: its wheel events never bubble here,
+ * which keeps the preview content scrollable.
+ */
+function _bindPreviewScrollGuards() {
+  if (!_previewLayer || _previewScrollGuardsBound) {
+    return
+  }
+  _previewScrollGuardsBound = true
+
+  _previewLayer.addEventListener('wheel', (event) => {
+    event.preventDefault()
+  }, { passive: false })
+
+  // Middle button: Firefox starts autoscroll (the anchor icon) on mousedown,
+  // and middle-click paste on pointerdown — both would act on the page behind.
+  const blockMiddleButton = (event) => {
+    if (event.button !== 1) {
+      return
+    }
+    event.preventDefault()
+  }
+  _previewLayer.addEventListener('pointerdown', blockMiddleButton, true)
+  _previewLayer.addEventListener('mousedown', blockMiddleButton, true)
+}
+
+function _isNodeInsidePreviewLayer(node) {
+  if (!node) {
+    return false
+  }
+  // Preview chrome lives inside the shadow root, and Node.contains does not
+  // cross a shadow boundary, so check the shadow tree as well.
+  if (_previewLayer && typeof _previewLayer.contains === 'function' && _previewLayer.contains(node)) {
+    return true
+  }
+  return Boolean(_shadowRoot && typeof _shadowRoot.contains === 'function' && _shadowRoot.contains(node))
+}
+
+/**
+ * Space / PageDown only scroll the preview while the preview document owns
+ * focus. A cross-origin iframe cannot be scrolled from the parent document, so
+ * the only reliable route is handing keyboard focus to the iframe and letting
+ * the browser scroll it natively.
+ */
+function _focusPreviewFrame(preview) {
+  const iframe = preview && preview.elements && preview.elements.iframe
+  if (!iframe) {
+    return
+  }
+  try {
+    iframe.focus({ preventScroll: true })
+  } catch (e) {
+    iframe.focus()
+  }
+}
+
+/**
+ * Single-window mode is modal: the backdrop covers the page, so focus that
+ * escapes to the page (body, one of its inputs) is pulled back to the preview.
+ * Multi-window mode has no backdrop and stays interactive, so no trap there.
+ */
+function _bindPreviewFocusTrap() {
+  if (_previewFocusTrapBound) {
+    return
+  }
+  _previewFocusTrapBound = true
+
+  document.addEventListener('focusin', (event) => {
+    if (!_previewBackdrop || !_previewBackdrop.classList.contains('active')) {
+      return
+    }
+    const target = typeof event.composedPath === 'function' ? event.composedPath()[0] : event.target
+    if (_isNodeInsidePreviewLayer(target)) {
+      return
+    }
+    const active = getActivePreview() || _getTopmostPreview()
+    if (active && active.elements.iframe !== target) {
+      _focusPreviewFrame(active)
+    }
+  }, true)
 }
 
 function _resolvePreviewWindowLimit(settings = _settings) {
@@ -753,7 +841,7 @@ function _createPreviewWindow(url, settings) {
     y: position.y,
     width: size.width,
     height: size.height,
-    zIndex: previewManager.nextZIndex++,
+    zIndex: 0,
     isLoading: true,
     hasError: false,
     elements: {
@@ -808,8 +896,12 @@ function _isIframeBlank(iframe) {
 function _bindPreviewEvents(preview) {
   const { root, header, iframe, refreshButton, resizeHandles } = preview.elements
 
-  root.addEventListener('pointerdown', () => {
+  root.addEventListener('pointerdown', (event) => {
     focusPreview(preview.id)
+    if (event.target.closest('button') || event.target.closest('.gs-preview-menu')) {
+      return
+    }
+    _focusPreviewFrame(preview)
   })
 
   header.addEventListener('pointerdown', (event) => {
@@ -840,6 +932,7 @@ function _bindPreviewEvents(preview) {
       event.stopPropagation()
       focusPreview(preview.id)
       _startPreviewResize(preview, event, handle.dataset.direction, handle)
+      _focusPreviewFrame(preview)
     })
   }
 
@@ -851,6 +944,11 @@ function _bindPreviewEvents(preview) {
     _setPreviewError(preview)
     iframe.classList.add('loaded')
     _dlog('preview loaded', preview.currentUrl)
+    // Navigation resets the frame's focus; take it back while the preview is
+    // the modal one so Space keeps scrolling the preview content.
+    if (_isSinglePreviewWindowMode() && previewManager.activeId === preview.id) {
+      _focusPreviewFrame(preview)
+    }
   })
 
   iframe.addEventListener('error', () => {
@@ -1037,7 +1135,10 @@ function _startPreviewDrag(preview, event) {
     _applyPreviewLayout(preview)
   }
 
-  const onUp = () => interaction.cleanup()
+  const onUp = () => {
+    interaction.cleanup()
+    _focusPreviewFrame(preview)
+  }
 
   interaction.bind(onMove, onUp)
 }
@@ -1090,7 +1191,10 @@ function _startPreviewResize(preview, event, direction, handle) {
     _applyPreviewLayout(preview)
   }
 
-  const onUp = () => interaction.cleanup()
+  const onUp = () => {
+    interaction.cleanup()
+    _focusPreviewFrame(preview)
+  }
 
   interaction.bind(onMove, onUp)
 }
@@ -1178,14 +1282,19 @@ function focusPreview(id) {
   }
 
   previewManager.activeId = id
-  target.zIndex = previewManager.nextZIndex++
 
-  for (const preview of previewManager.previews.values()) {
+  // #gs-preview-layer already opens its own stacking context, so window depth
+  // only needs to be a compact 1..N. Incrementing a huge base on every focus
+  // eventually hit the browser's z-index clamp and made click-to-front stop
+  // working; restacking the open windows instead keeps the order stable.
+  const order = [...previewManager.previews.values()].filter((preview) => preview.id !== id)
+  order.push(target)
+
+  order.forEach((preview, index) => {
+    preview.zIndex = index + 1
     preview.elements.root.classList.toggle('active', preview.id === id)
-    if (preview.id === id) {
-      preview.elements.root.style.zIndex = String(target.zIndex)
-    }
-  }
+    preview.elements.root.style.zIndex = String(preview.zIndex)
+  })
 
   _applyPreviewLayout(target)
 }
@@ -1254,6 +1363,13 @@ function closePreview(id) {
     previewManager.activeId = next ? next.id : null
     if (next) {
       focusPreview(next.id)
+      _focusPreviewFrame(next)
+    } else {
+      // Hand keyboard focus back to the page so Space scrolls it again.
+      const focused = document.activeElement
+      if (focused && focused.id === 'gs-host' && typeof focused.blur === 'function') {
+        focused.blur()
+      }
     }
   }
 
@@ -1291,6 +1407,7 @@ function openPreview(url) {
   _syncAllPreviewActionVisibility()
   _syncPreviewBackdrop()
   _loadPreviewUrl(preview, url)
+  _focusPreviewFrame(preview)
   return preview
 }
 
@@ -1378,6 +1495,16 @@ function handlePreviewAction(id, action, buttonEl) {
         console.error(t('errorClipboard'), err)
       })
       break
+  }
+
+  // A focused button would swallow Space and re-run the action, so hand
+  // keyboard focus back to the preview document after the action completes.
+  const remaining = previewManager.previews.get(id)
+  if (remaining) {
+    if (buttonEl && typeof buttonEl.blur === 'function') {
+      buttonEl.blur()
+    }
+    _focusPreviewFrame(remaining)
   }
 }
 
@@ -1517,7 +1644,11 @@ function _handleDirectReleaseDrop(event) {
   event.stopPropagation()
 
   const url = _getDroppedUrl(event)
-  _clearLinkDragState()
+  // The drop consumes the drag, so tear down the fullscreen visual here rather
+  // than leaving it to a later dragend: when this drop replaces the preview
+  // iframe the drag started in (single-window mode), that iframe is destroyed
+  // and the browser never dispatches dragend, so the overlay would stick.
+  _hideFullscreenOverlay()
 
   if (validateURL(url)) {
     openPreview(url)
@@ -1976,6 +2107,7 @@ async function initGlimpser() {
   await applyLangPref(_settings.language)
 
   ensurePreviewLayer()
+  _bindPreviewFocusTrap()
   const theme = _settings.theme || _detectSystemTheme()
   applyContentTheme(theme)
   applyContentCorners(_settings.corners || 'rounded')
