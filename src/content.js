@@ -3,7 +3,7 @@
 
 const DEFAULT_SETTINGS = {
   previewEnabled: true,
-  previewTriggerMode: 'drop-area',
+  previewTriggerMode: 'release',
   defaultWindowScale: { width: 75, height: 82 },
   maxPreviewWindows: 1,
   newWindowOffset: 24,
@@ -175,7 +175,7 @@ function _isPreviewBlockedOnThisPage(settings = _settings || DEFAULT_SETTINGS) {
 }
 
 function _resolvePreviewTriggerMode(settings = _settings || DEFAULT_SETTINGS) {
-  return settings?.previewTriggerMode === 'release' ? 'release' : 'drop-area'
+  return settings?.previewTriggerMode === 'drop-area' ? 'drop-area' : 'release'
 }
 
 function detectDraggedLink(event) {
