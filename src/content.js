@@ -1644,7 +1644,11 @@ function _handleDirectReleaseDrop(event) {
   event.stopPropagation()
 
   const url = _getDroppedUrl(event)
-  _clearLinkDragState()
+  // The drop consumes the drag, so tear down the fullscreen visual here rather
+  // than leaving it to a later dragend: when this drop replaces the preview
+  // iframe the drag started in (single-window mode), that iframe is destroyed
+  // and the browser never dispatches dragend, so the overlay would stick.
+  _hideFullscreenOverlay()
 
   if (validateURL(url)) {
     openPreview(url)
