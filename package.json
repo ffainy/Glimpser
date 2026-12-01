@@ -1,6 +1,6 @@
 {
   "name": "glimpser",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Browser extension to preview links in a floating window via drag-and-drop",
   "type": "module",
   "private": true,
