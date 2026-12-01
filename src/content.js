@@ -34,7 +34,6 @@ const previewManager = {
   previews: new Map(),
   activeId: null,
   nextId: 1,
-  nextZIndex: 2147483000,
   layer: null,
 }
 
@@ -842,7 +841,7 @@ function _createPreviewWindow(url, settings) {
     y: position.y,
     width: size.width,
     height: size.height,
-    zIndex: previewManager.nextZIndex++,
+    zIndex: 0,
     isLoading: true,
     hasError: false,
     elements: {
@@ -1283,14 +1282,19 @@ function focusPreview(id) {
   }
 
   previewManager.activeId = id
-  target.zIndex = previewManager.nextZIndex++
 
-  for (const preview of previewManager.previews.values()) {
+  // #gs-preview-layer already opens its own stacking context, so window depth
+  // only needs to be a compact 1..N. Incrementing a huge base on every focus
+  // eventually hit the browser's z-index clamp and made click-to-front stop
+  // working; restacking the open windows instead keeps the order stable.
+  const order = [...previewManager.previews.values()].filter((preview) => preview.id !== id)
+  order.push(target)
+
+  order.forEach((preview, index) => {
+    preview.zIndex = index + 1
     preview.elements.root.classList.toggle('active', preview.id === id)
-    if (preview.id === id) {
-      preview.elements.root.style.zIndex = String(target.zIndex)
-    }
-  }
+    preview.elements.root.style.zIndex = String(preview.zIndex)
+  })
 
   _applyPreviewLayout(target)
 }
